@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+# Dữ liệu chạy local: PostgreSQL nhúng + tệp upload
+data/
+# Kết quả Playwright
+test-results/
+playwright-report/
+# Ảnh chụp tạm của AI Studio
+.aistudio/

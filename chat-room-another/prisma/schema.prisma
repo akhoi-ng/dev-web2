@@ -1,0 +1,148 @@
+// Sóng Chat - schema PostgreSQL (DATABASE_URL có ?schema=songchat).
+//
+// Nguyên tắc (theo slide Realtime Web Application):
+//   - messages.id do server cấp (serial) là thứ tự chuẩn và là cursor ?after=.
+//   - messages.client_message_id UNIQUE: gửi lặp không tạo bản ghi mới.
+//   - Nội dung lưu HTML ĐÃ sanitize, kèm content_format + content_version.
+//   - Bytes tệp nằm trong storage tại storage_key; DB chỉ giữ metadata. URL dựng khi trả response.
+//   - attachments.status unattached -> attached đổi trong CÙNG transaction lưu tin.
+//   - Ràng buộc không khai báo được bằng Prisma nằm trong migration SQL:
+//       * CHECK tin không rỗng; CHECK status khớp message_id
+//       * UNIQUE INDEX một ảnh mỗi tin (attachments(message_id) WHERE kind = 'image')
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RoomType {
+  direct
+  group
+
+  @@map("room_type")
+}
+
+enum AttachmentKind {
+  image
+  file
+
+  @@map("attachment_kind")
+}
+
+enum AttachmentStatus {
+  unattached
+  attached
+
+  @@map("attachment_status")
+}
+
+/// Hồ sơ hiển thị (nhãn tự đặt, KHÔNG phải tài khoản đã xác thực)
+model Profile {
+  id          String       @id @db.VarChar(64)
+  name        String       @db.VarChar(60)
+  role        String       @db.VarChar(60)
+  avatarUrl   String       @map("avatar_url")
+  accentColor String       @map("accent_color") @db.VarChar(7)
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  memberships RoomMember[]
+  messages    Message[]
+  reactions   Reaction[]
+
+  @@map("profiles")
+}
+
+model Room {
+  id        String       @id @db.VarChar(64)
+  title     String       @db.VarChar(80)
+  type      RoomType
+  avatarUrl String       @map("avatar_url")
+  subtitle  String       @db.VarChar(120)
+  /// true: phòng tạo sẵn bằng seed; false: người dùng tạo
+  seeded    Boolean      @default(false)
+  createdBy String?      @map("created_by") @db.VarChar(64)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Thời điểm hoạt động cuối (tin mới nhất)
+  updatedAt DateTime     @default(now()) @map("updated_at") @db.Timestamptz(3)
+  members   RoomMember[]
+  messages  Message[]
+
+  @@map("rooms")
+}
+
+model RoomMember {
+  roomId    String  @map("room_id") @db.VarChar(64)
+  profileId String  @map("profile_id") @db.VarChar(64)
+  room      Room    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, profileId])
+  @@map("room_members")
+}
+
+model Message {
+  id               Int          @id @default(autoincrement())
+  roomId           String       @map("room_id") @db.VarChar(64)
+  room             Room         @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  clientMessageId  String       @unique @map("client_message_id") @db.Uuid
+  senderId         String       @map("sender_id") @db.VarChar(64)
+  sender           Profile      @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  /// Ảnh chụp tên/avatar lúc gửi (đổi hồ sơ sau này không sửa tin cũ)
+  senderName       String       @map("sender_name") @db.VarChar(60)
+  senderAvatar     String       @map("sender_avatar")
+  /// sha256 của khóa thiết bị (localStorage) của người gửi: chỉ đúng trình duyệt đó được thu hồi tin
+  senderDeviceHash String?      @map("sender_device_hash") @db.Char(64)
+  contentFormat    String       @map("content_format") @db.VarChar(16)
+  contentVersion   Int          @map("content_version")
+  contentBody      String       @map("content_body")
+  plainText        String       @map("plain_text")
+  attachmentCount  Int          @default(0) @map("attachment_count")
+  replyToId        Int?         @map("reply_to_id")
+  replyTo          Message?     @relation("Reply", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies          Message[]    @relation("Reply")
+  deletedAt        DateTime?    @map("deleted_at") @db.Timestamptz(3)
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  attachments      Attachment[]
+  reactions        Reaction[]
+
+  @@index([roomId, id])
+  @@map("messages")
+}
+
+model Attachment {
+  id           String           @id @db.Uuid
+  kind         AttachmentKind
+  storageKey   String           @unique @map("storage_key")
+  mimeType     String           @map("mime_type") @db.VarChar(120)
+  originalName String           @map("original_name") @db.VarChar(140)
+  byteSize     Int              @map("byte_size")
+  width        Int?
+  height       Int?
+  status       AttachmentStatus @default(unattached)
+  messageId    Int?             @map("message_id")
+  message      Message?         @relation(fields: [messageId], references: [id], onDelete: Restrict)
+  caption      String?          @db.VarChar(300)
+  position     Int?
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  attachedAt   DateTime?        @map("attached_at") @db.Timestamptz(3)
+
+  @@index([status, createdAt])
+  @@index([messageId])
+  @@map("attachments")
+}
+
+model Reaction {
+  messageId Int      @map("message_id")
+  profileId String   @map("profile_id") @db.VarChar(64)
+  emoji     String   @db.VarChar(16)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, profileId, emoji])
+  @@map("reactions")
+}
