@@ -9,6 +9,8 @@ import { MessageList } from "./MessageList";
 
 export interface RestoreRequest {
   roomId: string;
+  /** Tin gửi lỗi được đưa về ô soạn; chỉ bỏ khỏi danh sách chờ khi người dùng đồng ý thay bản nháp */
+  clientMessageId: string;
   body: string;
   image: ImageDto | null;
   nonce: number;
@@ -36,7 +38,14 @@ export function ChatView(props: {
 
   const chat = useChatRoom(socket, socketState, room.id, displayName);
   const [restore, setRestore] = useState<RestoreRequest | null>(null);
-  const clearRestore = useCallback(() => setRestore(null), []);
+  const { discard } = chat;
+  const finishRestore = useCallback(
+    (req: RestoreRequest, accepted: boolean) => {
+      if (accepted) discard(req.clientMessageId);
+      setRestore(null);
+    },
+    [discard],
+  );
 
   useEffect(() => {
     document.title = `# ${room.name} - Chat Room`;
@@ -124,10 +133,7 @@ export function ChatView(props: {
           onRetryHistory={chat.retryHistory}
           onRetry={chat.retry}
           onDiscard={chat.discard}
-          onEdit={(p) => {
-            chat.discard(p.clientMessageId);
-            setRestore({ roomId: p.roomId, body: p.body, image: p.image, nonce: Date.now() });
-          }}
+          onEdit={(p) => setRestore({ roomId: p.roomId, clientMessageId: p.clientMessageId, body: p.body, image: p.image, nonce: Date.now() })}
         />
 
         <Composer
@@ -135,7 +141,7 @@ export function ChatView(props: {
           roomId={room.id}
           roomName={room.name}
           restore={restore}
-          onRestoreConsumed={clearRestore}
+          onRestoreConsumed={finishRestore}
           onSend={chat.send}
         />
       </main>

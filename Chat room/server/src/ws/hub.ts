@@ -41,6 +41,8 @@ export class ChatHub {
   private heartbeat: NodeJS.Timeout | null = null;
   /** clientMessageId đã "làm mất" ack một lần (FAULT_INJECTION=drop-ack) */
   private readonly droppedAcks = new Set<string>();
+  /** connectionId đã bị lỗi room:join một lần (FAULT_INJECTION=room-join) */
+  private readonly failedJoins = new Set<string>();
 
   constructor(private readonly deps: { prisma: PrismaClient; config: Config }) {
     this.wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD });
@@ -110,6 +112,7 @@ export class ChatHub {
     socket.on("close", (code) => {
       this.removeFromRoom(conn);
       this.connections.delete(conn.id);
+      this.failedJoins.delete(conn.id);
       log.info("ws disconnect", { connectionId: conn.id, code });
     });
     socket.on("error", (err) => log.warn("ws socket error", { connectionId: conn.id, error: err.message }));
@@ -138,17 +141,31 @@ export class ChatHub {
     }
 
     const frame = parsed.data;
-    switch (frame.type) {
-      case "room:join":
-        return this.onJoin(conn, frame.data.roomId, frame.data.displayName);
-      case "room:leave":
-        return this.onLeave(conn, frame.data.roomId);
-      case "message:send":
-        return this.onSend(conn, frame.data);
+    try {
+      switch (frame.type) {
+        case "room:join":
+          return await this.onJoin(conn, frame.data.roomId, frame.data.displayName);
+        case "room:leave":
+          return this.onLeave(conn, frame.data.roomId);
+        case "message:send":
+          return await this.onSend(conn, frame.data);
+      }
+    } catch (err) {
+      // Lỗi bất ngờ (DB mất kết nối...) vẫn phải được trả lời: nếu im lặng, client đứng chờ room:joined
+      // hoặc ack mãi mà không biết để thử lại.
+      log.error("ws xử lý frame lỗi", err, { connectionId: conn.id, type: frame.type });
+      if (frame.type === "message:send") {
+        return this.ackError(conn, frame.data.clientMessageId, "INTERNAL", "Không lưu được tin nhắn, hãy gửi lại");
+      }
+      return this.sendError(conn, "INTERNAL", "Máy chủ gặp lỗi, hãy thử lại", frame.type);
     }
   }
 
   private async onJoin(conn: Connection, roomId: string, displayName: string): Promise<void> {
+    if (this.deps.config.faults.has("room-join") && !this.failedJoins.has(conn.id)) {
+      this.failedJoins.add(conn.id);
+      throw new Error("FAULT_INJECTION room-join: giả lập DB lỗi khi vào phòng");
+    }
     const room = await this.deps.prisma.room.findUnique({ where: { id: roomId }, select: { id: true } });
     if (!room) return this.sendError(conn, "ROOM_NOT_FOUND", `Phòng "${roomId}" không tồn tại`, "room:join");
     // Mỗi connection ở một phòng: join phòng mới thì tự rời phòng cũ (kể cả khi client quên leave)

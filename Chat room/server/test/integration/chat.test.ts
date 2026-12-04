@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunningServer } from "../../src/bootstrap.js";
 import { TestClient, resetTestDb, sleep, startTestServer, testConfig } from "./helpers.js";
 
@@ -63,6 +63,30 @@ describe("kết nối và tham gia phòng", () => {
 
   it("origin lạ bị từ chối khi upgrade (chống Cross-Site WebSocket Hijacking)", async () => {
     await expect(TestClient.connect(server, { Origin: "https://evil.example" })).rejects.toThrow();
+  });
+
+  it("DB lỗi khi join -> server trả error INTERNAL (không im lặng); join lại sau đó thành công", async () => {
+    server.config.faults.add("room-join");
+    const a = await client();
+    a.send({ type: "room:join", data: { roomId: "web", displayName: "An" } });
+    expect(await a.next((x) => x.type === "error")).toMatchObject({ data: { code: "INTERNAL", requestType: "room:join" } });
+    expect(server.hub.snapshot().rooms.web ?? []).not.toContain(a.connectionId);
+
+    // Fault chỉ làm lỗi lần join đầu của mỗi connection (giống DB lỗi thoáng qua)
+    await a.join("web", "An");
+    expect(server.hub.snapshot().rooms.web).toContain(a.connectionId);
+  });
+
+  it("DB lỗi ngoài transaction khi gửi tin -> vẫn có ack INTERNAL để client gửi lại", async () => {
+    const a = await client("web", "An");
+    const spy = vi.spyOn(prisma.room, "findUnique").mockRejectedValueOnce(new Error("DB mất kết nối"));
+    try {
+      const cmid = a.sendMessage("web", "<p>lúc DB lỗi</p>");
+      expect(await a.ack(cmid)).toMatchObject({ status: "error", error: { code: "INTERNAL" } });
+      expect(await countMessages()).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

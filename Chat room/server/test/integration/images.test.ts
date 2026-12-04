@@ -202,4 +202,20 @@ describe("dọn ảnh chưa gắn", () => {
     expect(ack).toMatchObject({ status: "error", error: { code: "IMAGE_NOT_FOUND" } });
     await sleep(10);
   });
+
+  it("dọn với TTL = 0 không xóa file vừa ghi mà chưa có bản ghi (upload đang dở); file đó cũ hơn 1 phút thì mới là mồ côi", async () => {
+    const key = `ee/${"e".repeat(32)}.webp`;
+    const file = path.join(server.storage.root, "ee", `${"e".repeat(32)}.webp`);
+    await server.storage.put(key, Buffer.from("đang upload, chưa ghi DB"));
+
+    const r1 = await cleanupUnattachedImages({ prisma, storage: server.storage }, 0);
+    expect(r1.orphanFiles).toBe(0);
+    expect(await server.storage.exists(key)).toBe(true);
+
+    const twoMinutesAgo = new Date(Date.now() - 2 * 60_000);
+    await fs.utimes(file, twoMinutesAgo, twoMinutesAgo);
+    const r2 = await cleanupUnattachedImages({ prisma, storage: server.storage }, 0);
+    expect(r2.orphanFiles).toBe(1);
+    expect(await server.storage.exists(key)).toBe(false);
+  });
 });

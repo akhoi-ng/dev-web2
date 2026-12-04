@@ -39,6 +39,13 @@ export async function storeUploadedImage(
   }
 }
 
+/**
+ * File không có bản ghi chỉ bị coi là mồ côi khi đã cũ hơn mức này, kể cả khi TTL = 0 (lệnh dọn
+ * tay khi demo): upload đang chạy ghi file TRƯỚC rồi mới ghi DB, nên trong khoảng giữa hai bước
+ * file mới ghi chưa có bản ghi nhưng không phải mồ côi.
+ */
+export const ORPHAN_MIN_AGE_MS = 60_000;
+
 export interface CleanupResult {
   expiredRecords: number;
   deletedFiles: number;
@@ -83,7 +90,8 @@ export async function cleanupUnattachedImages(
   }
 
   const files = await storage.list();
-  const candidates = files.filter((f) => f.mtimeMs < cutoff.getTime());
+  const orphanCutoff = Math.min(cutoff.getTime(), now.getTime() - ORPHAN_MIN_AGE_MS);
+  const candidates = files.filter((f) => f.mtimeMs < orphanCutoff);
   if (candidates.length) {
     const keys = candidates.map((f) => f.key);
     const known = new Set(

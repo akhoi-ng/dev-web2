@@ -26,7 +26,7 @@ export function Composer(props: {
   roomId: string;
   roomName: string;
   restore: RestoreRequest | null;
-  onRestoreConsumed: () => void;
+  onRestoreConsumed: (req: RestoreRequest, accepted: boolean) => void;
   onSend: (body: string, image: ImageDto | null) => void;
 }) {
   const { roomId } = props;
@@ -106,16 +106,26 @@ export function Composer(props: {
   useEffect(() => () => uploadCtl.current?.abort(), []);
 
   // "Sửa" một tin gửi lỗi: đưa nội dung về ô soạn (chỉ của đúng phòng này), rồi báo đã dùng xong để
-  // yêu cầu không bị áp lại khi Composer mount lại sau lần đổi phòng
+  // yêu cầu không bị áp lại khi Composer mount lại sau lần đổi phòng. Ô soạn đang có nội dung thì
+  // hỏi trước khi thay, để không mất bản nháp mà không báo.
   const { restore, onRestoreConsumed } = props;
   useEffect(() => {
     if (!restore || !editor || restore.roomId !== roomId) return;
+    const hasDraft = !editor.isEmpty || attachmentRef.current !== null;
+    if (hasDraft && !window.confirm("Ô soạn đang có nội dung. Thay bằng tin gửi lỗi để sửa?")) {
+      onRestoreConsumed(restore, false);
+      return;
+    }
+    // Bỏ ảnh đang soạn (nếu có): hủy upload dở để nó không ghi đè ảnh của tin được khôi phục
+    uploadCtl.current?.abort();
+    const old = attachmentRef.current;
+    if (old?.preview.startsWith("blob:")) URL.revokeObjectURL(old.preview);
     editor.commands.setContent(restore.body);
     const att: Attachment | null = restore.image ? { state: "ready", image: restore.image, preview: restore.image.url } : null;
     setAttachment(att);
     saveDraft(editor, att);
     editor.commands.focus("end");
-    onRestoreConsumed();
+    onRestoreConsumed(restore, true);
   }, [restore, editor, roomId, saveDraft, onRestoreConsumed]);
 
   const startUpload = useCallback(

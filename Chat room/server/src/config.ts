@@ -14,7 +14,7 @@ export function loadEnvFile(file = path.join(SERVER_ROOT, ".env")): void {
   }
 }
 
-export const FAULTS = ["message-insert", "drop-ack"] as const;
+export const FAULTS = ["message-insert", "drop-ack", "room-join"] as const;
 export type Fault = (typeof FAULTS)[number];
 
 const int = (def: number, min = 0) =>

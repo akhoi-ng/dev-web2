@@ -30,17 +30,26 @@ export interface HistoryState {
 const PAGE_SIZE = 50;
 const CATCH_UP_PAGE = 100;
 const ACK_TIMEOUT_MS = 10_000;
+/** Server báo lỗi INTERNAL khi join (vd DB lỗi thoáng qua): thử join lại sau khoảng này */
+const JOIN_RETRY_MS = 3_000;
 
 /**
  * Trạng thái một phòng chat trên một tab.
  *
  * Vòng đời (mỗi lần đổi phòng hoặc mỗi connection mới sau reconnect):
  *   1. room:join  -> chờ room:joined (join TRƯỚC, nên tin tới trong lúc tải lịch sử không bị lọt)
- *   2. HTTP lịch sử: lần đầu lấy trang mới nhất, sau đó ?after=<lastId> lặp tới hết (phần bỏ lỡ)
+ *   2. HTTP lịch sử: lần đầu lấy trang mới nhất, sau đó ?after=<syncedId> lặp tới hết (phần bỏ lỡ)
  *   3. Hợp nhất mọi nguồn (HTTP, message:new, ack) theo id do server cấp -> không trùng, đúng thứ tự
  *   4. Gửi lại các tin còn chờ của phòng này với CÙNG clientMessageId (server chống trùng)
  * Đổi phòng: cleanup gửi room:leave và gỡ listener của phòng cũ; mọi kết quả HTTP trễ của phòng cũ
  * bị bỏ qua nhờ bộ đếm thế hệ (syncGen).
+ *
+ * Hai con trỏ khác nhau:
+ *   - lastIdRef  : id lớn nhất đã thấy (từ bất kỳ nguồn nào). KHÔNG dùng làm cursor tải phần bỏ lỡ,
+ *                  vì message:new tới giữa lúc catch-up sẽ đẩy nó vượt qua khoảng chưa tải.
+ *   - syncedIdRef: mọi tin có id <= giá trị này chắc chắn đã có trên tab (lịch sử liền mạch).
+ *                  Chỉ tăng theo từng trang catch-up đã tải xong, hoặc theo tin realtime khi
+ *                  connection đang "live" (đã catch-up xong, frame tới tuần tự trên cùng socket).
  */
 export function useChatRoom(socket: ChatSocket, socketState: SocketState, roomId: string, displayName: string) {
   const [messages, setMessages] = useState<MessageDto[]>([]);
@@ -53,6 +62,12 @@ export function useChatRoom(socket: ChatSocket, socketState: SocketState, roomId
   const roomRef = useRef(roomId);
   roomRef.current = roomId;
   const lastIdRef = useRef(0);
+  const syncedIdRef = useRef(0);
+  /** Đã catch-up xong trên connection hiện tại: tin realtime tới sau đó nối tiếp liền mạch */
+  const liveRef = useRef(false);
+  const nameRef = useRef(displayName);
+  nameRef.current = displayName;
+  const joinRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const joinedRef = useRef(false);
   const syncGen = useRef(0);
   const messagesRef = useRef(messages);
@@ -78,6 +93,7 @@ export function useChatRoom(socket: ChatSocket, socketState: SocketState, roomId
       const list = incoming.filter((m) => m.roomId === roomRef.current);
       if (!list.length) return;
       for (const m of list) if (m.id > lastIdRef.current) lastIdRef.current = m.id;
+      if (liveRef.current) syncedIdRef.current = lastIdRef.current;
       setMessages((prev) => {
         const byId = new Map(prev.map((m) => [m.id, m]));
         for (const m of list) byId.set(m.id, m);
@@ -132,21 +148,30 @@ export function useChatRoom(socket: ChatSocket, socketState: SocketState, roomId
     const room = roomRef.current;
     const gen = ++syncGen.current;
     const stale = () => gen !== syncGen.current || room !== roomRef.current;
+    liveRef.current = false;
     setHistory((h) => ({ ...h, loading: true, error: null }));
     try {
-      if (lastIdRef.current === 0) {
+      if (syncedIdRef.current === 0) {
         const page = await fetchMessages(room, { limit: PAGE_SIZE });
         if (stale()) return;
         merge(page.messages);
+        syncedIdRef.current = page.messages.at(-1)?.id ?? 0;
         setHistory((h) => ({ ...h, hasOlder: page.hasMore }));
       }
-      // Phần bỏ lỡ: mọi tin có id > lastId, lặp từng trang cho tới hết
+      // Phần bỏ lỡ: mọi tin có id > syncedId, lặp từng trang cho tới hết. Cursor đi theo id cuối của
+      // trang vừa tải, không theo lastIdRef (xem chú thích đầu hook).
       for (;;) {
-        const page = await fetchMessages(room, { after: lastIdRef.current, limit: CATCH_UP_PAGE });
+        const page = await fetchMessages(room, { after: syncedIdRef.current, limit: CATCH_UP_PAGE });
         if (stale()) return;
         merge(page.messages);
-        if (!page.hasMore) break;
+        const last = page.messages.at(-1);
+        if (last) syncedIdRef.current = last.id;
+        if (!page.hasMore || !last) break;
       }
+      // Đã có đủ tới thời điểm trang cuối được trả về; mọi tin sau đó tới qua WebSocket (đã join từ
+      // trước khi tải), nên từ đây lịch sử liền mạch tới id lớn nhất đã thấy.
+      syncedIdRef.current = Math.max(syncedIdRef.current, lastIdRef.current);
+      liveRef.current = true;
       setHistory((h) => ({ ...h, loading: false }));
     } catch (err) {
       if (stale()) return;
@@ -161,6 +186,8 @@ export function useChatRoom(socket: ChatSocket, socketState: SocketState, roomId
   // Đổi phòng: xóa danh sách của phòng cũ (khai báo TRƯỚC effect join để chạy trước nó)
   useEffect(() => {
     lastIdRef.current = 0;
+    syncedIdRef.current = 0;
+    liveRef.current = false;
     syncGen.current += 1;
     setMessages([]);
     setRoomError(null);
@@ -198,7 +225,18 @@ export function useChatRoom(socket: ChatSocket, socketState: SocketState, roomId
           return;
         }
         case "error":
-          if (frame.data.requestType === "room:join") setRoomError(frame.data.message);
+          if (frame.data.requestType !== "room:join") return;
+          if (frame.data.code === "INTERNAL") {
+            // Lỗi tạm thời phía server: connection vẫn mở nên không có reconnect nào tự join lại
+            setRoomError("Máy chủ gặp lỗi khi vào phòng, đang thử lại…");
+            if (joinRetryTimer.current) clearTimeout(joinRetryTimer.current);
+            joinRetryTimer.current = setTimeout(() => {
+              joinRetryTimer.current = null;
+              if (!joinedRef.current) socket.send({ type: "room:join", data: { roomId: roomRef.current, displayName: nameRef.current } });
+            }, JOIN_RETRY_MS);
+          } else {
+            setRoomError(frame.data.message);
+          }
           return;
         default:
           return;
@@ -210,11 +248,15 @@ export function useChatRoom(socket: ChatSocket, socketState: SocketState, roomId
   const connectionId = socketState.status === "open" ? socketState.connectionId : null;
   useEffect(() => {
     joinedRef.current = false;
+    liveRef.current = false;
     setJoined(false);
     if (!connectionId) return;
     socket.send({ type: "room:join", data: { roomId, displayName } });
     return () => {
+      if (joinRetryTimer.current) clearTimeout(joinRetryTimer.current);
+      joinRetryTimer.current = null;
       joinedRef.current = false;
+      liveRef.current = false;
       setJoined(false);
       // Chỉ leave trên đúng connection đã join (connection mới sau reconnect chưa join phòng nào)
       if (socket.state.connectionId === connectionId) socket.send({ type: "room:leave", data: { roomId } });

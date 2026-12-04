@@ -73,7 +73,7 @@ npm run e2e
 #   bash:       PW_CHANNEL=msedge npm run e2e
 ```
 
-Kết quả lần chạy gần nhất: server 104/104 test, E2E 6/6 test. Chi tiết từng kịch bản ở [TESTING.md](TESTING.md).
+Kết quả lần chạy gần nhất: server 107/107 test, E2E 8/8 test. Chi tiết từng kịch bản ở [TESTING.md](TESTING.md).
 
 ## Lệnh hữu ích (thư mục server)
 
@@ -103,7 +103,7 @@ Xem đầy đủ trong [server/.env.example](server/.env.example). Các biến c
 | `IMAGE_MAX_BYTES` | `5242880` | Giới hạn ảnh upload (5 MB) |
 | `UPLOAD_DIR` | `./data/uploads` | Nơi lưu file ảnh |
 | `UNATTACHED_TTL_MINUTES` | `1440` | Ảnh chưa gắn tin quá thời gian này bị dọn |
-| `FAULT_INJECTION` | (trống) | `message-insert`, `drop-ack`: giả lập sự cố để kiểm thử (bỏ qua trên production) |
+| `FAULT_INJECTION` | (trống) | `message-insert`, `drop-ack`, `room-join`: giả lập sự cố để kiểm thử (bỏ qua trên production) |
 
 ## Dữ liệu nằm ở đâu
 

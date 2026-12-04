@@ -42,6 +42,31 @@ async function typeAndSend(page: Page, text: string) {
 
 const messages = (page: Page, text: string) => page.getByTestId("message").filter({ hasText: text });
 
+/** Gửi nhanh nhiều tin vào phòng bằng WebSocket thô (từ một page cùng origin), chờ đủ ack. */
+async function sendRaw(page: Page, room: "chung" | "web", texts: string[]) {
+  await page.evaluate(
+    async ({ room, texts }) => {
+      const ws = new WebSocket(`ws://${location.host}/ws`);
+      const frames: { type: string }[] = [];
+      ws.onmessage = (e) => frames.push(JSON.parse(e.data));
+      const waitFor = async (pred: () => boolean) => {
+        for (let i = 0; i < 400 && !pred(); i++) await new Promise((r) => setTimeout(r, 25));
+        if (!pred()) throw new Error("timeout");
+      };
+      await waitFor(() => frames.some((f) => f.type === "hello"));
+      ws.send(JSON.stringify({ type: "room:join", data: { roomId: room, displayName: "Bot" } }));
+      await waitFor(() => frames.some((f) => f.type === "room:joined"));
+      for (const t of texts) {
+        const data = { roomId: room, clientMessageId: crypto.randomUUID(), content: { format: "html", version: 1, body: `<p>${t}</p>` }, imageId: null };
+        ws.send(JSON.stringify({ type: "message:send", data }));
+      }
+      await waitFor(() => frames.filter((f) => f.type === "ack").length >= texts.length);
+      ws.close();
+    },
+    { room, texts },
+  );
+}
+
 async function setOffline(page: Page, on: boolean) {
   const checkbox = page.getByTestId("simulate-offline");
   if (!(await checkbox.isVisible())) await page.locator("summary", { hasText: "Công cụ kiểm thử" }).click();
@@ -118,6 +143,84 @@ test.describe("Chat Room E2E", () => {
     await expect(messages(a.page, `gửi lúc offline ${tag}`)).toHaveCount(1);
     await a.page.waitForTimeout(800);
     await expect(messages(a.page, `gửi lúc offline ${tag}`)).toHaveCount(1);
+  });
+
+  // Hồi quy BUG-04 (TESTING.md): cursor catch-up từng đọc "id lớn nhất đã thấy", nên một tin realtime
+  // tới giữa lúc đang tải phần bỏ lỡ (> 1 trang) làm nhảy cóc qua cả đoạn giữa.
+  test("bỏ lỡ nhiều hơn một trang catch-up và có tin mới tới giữa chừng: vẫn đủ tin, không lặp", async ({ browser }) => {
+    const bot = await openTab(browser, "Bot", "chung");
+    const b = await openTab(browser, "Bình", "chung");
+    tabs.push(bot, b);
+    const tag = `catchup-${uid()}`;
+
+    await setOffline(b.page, true);
+    await expect(b.page.getByTestId("connection-status")).toHaveAttribute("data-status", "closed");
+    const missed = Array.from({ length: 150 }, (_, i) => `${tag} #${String(i + 1).padStart(3, "0")}`);
+    await sendRaw(bot.page, "chung", missed); // 150 > CATCH_UP_PAGE (100)
+
+    // Làm chậm trang catch-up đầu tiên để tin mới chắc chắn tới qua WebSocket trong lúc đang tải
+    let delayed = false;
+    await b.page.route("**/api/rooms/chung/messages?after=*", async (route) => {
+      if (!delayed) {
+        delayed = true;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      await route.continue();
+    });
+    await setOffline(b.page, false);
+    await waitJoined(b.page);
+    await sendRaw(bot.page, "chung", [`${tag} #moi`]);
+
+    const all = messages(b.page, tag);
+    await expect(all).toHaveCount(151, { timeout: 15_000 });
+    const texts = await all.allInnerTexts();
+    expect(texts.map((t) => t.match(/#(\d{3}|moi)/)?.[1])).toEqual([...missed.map((m) => m.slice(-3)), "moi"]);
+  });
+
+  // Hồi quy BUG-06 (TESTING.md): "Sửa" từng ghi đè bản nháp đang soạn mà không hỏi.
+  test("bấm Sửa tin gửi lỗi khi ô soạn đang có nội dung: hỏi trước; từ chối thì giữ nguyên cả bản nháp lẫn tin lỗi", async ({ browser }) => {
+    const context = await browser.newContext();
+    // Đánh tráo ack đầu tiên thành lỗi để có một tin "gửi lỗi" thật trên giao diện
+    await context.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      let tampered = false;
+      server.onMessage((raw) => {
+        const f = JSON.parse(String(raw));
+        if (!tampered && f.type === "ack") {
+          tampered = true;
+          ws.send(JSON.stringify({ type: "ack", data: { clientMessageId: f.data.clientMessageId, status: "error", error: { code: "INTERNAL", message: "giả lập lỗi" } } }));
+          return;
+        }
+        ws.send(raw);
+      });
+    });
+    const page = await context.newPage();
+    tabs.push({ context, page });
+    await page.goto("/");
+    await page.getByLabel("Tên hiển thị").fill("An");
+    await page.getByRole("button", { name: "Vào phòng" }).click();
+    await waitJoined(page);
+
+    const failed = `tin lỗi ${uid()}`;
+    const draft = `nháp mới ${uid()}`;
+    await typeAndSend(page, failed);
+    const pendingMsg = page.getByTestId("pending-message").filter({ hasText: failed });
+    await expect(pendingMsg.getByTestId("pending-error")).toHaveText("giả lập lỗi");
+    await page.getByTestId("editor").click();
+    await page.keyboard.type(draft);
+
+    // Từ chối: bản nháp và tin lỗi đều còn
+    page.once("dialog", (d) => void d.dismiss());
+    await pendingMsg.getByRole("button", { name: "Sửa" }).click();
+    await expect(page.getByTestId("editor")).toContainText(draft);
+    await expect(pendingMsg).toHaveCount(1);
+
+    // Đồng ý: ô soạn nhận nội dung tin lỗi, tin lỗi rời danh sách chờ
+    page.once("dialog", (d) => void d.accept());
+    await pendingMsg.getByRole("button", { name: "Sửa" }).click();
+    await expect(page.getByTestId("editor")).toContainText(failed);
+    await expect(page.getByTestId("editor")).not.toContainText(draft);
+    await expect(pendingMsg).toHaveCount(0);
   });
 
   test("upload ảnh: khóa nút Gửi khi đang tải; mất mạng khi upload thì giữ nguyên chữ đang soạn; thử lại rồi gửi", async ({ browser }) => {
