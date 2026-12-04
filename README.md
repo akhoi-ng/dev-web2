@@ -1,14 +1,14 @@
-# Photo Gallery (Block 11)
+# Realtime Chat Room (Block 12)
 
-Bài Block 11 của nhóm: ứng dụng gallery ảnh end-to-end. Admin tải 1–5 ảnh trong một request, server
-kiểm tra chữ ký file và giới hạn, xoay theo EXIF rồi bỏ EXIF, sinh variant WebP, lưu file vào kho
-(ổ đĩa server, Cloudflare R2, SeaweedFS, MinIO, AWS S3) và metadata vào PostgreSQL. Người xem duyệt ảnh
-trong lưới masonry, lightbox và trang chi tiết. Bonus: cắt, xoay, lật, khôi phục ảnh theo version.
+Bài Block 12 của nhóm: ứng dụng chat nhiều phòng, tin nhắn cập nhật tức thời qua WebSocket. Tin được
+lưu vào PostgreSQL trước khi phát cho các tab cùng phòng; nội dung rich text được lọc an toàn ở cả
+server lẫn client; mỗi tin đính kèm tối đa một ảnh. Mất kết nối rồi nối lại không bỏ lỡ và không lặp tin.
 
-Toàn bộ code, hướng dẫn chạy và đối chiếu với đề nằm trong [`gallery/`](gallery/), xem
-[`gallery/README.md`](gallery/README.md). Trước khi chạy bản nộp, xem "Ghi chú khi chạy bản nộp" ở mục
-3 của README đó: cần chỉnh đường dẫn `LOCAL_ROOT` và database trong `gallery/server/.env.production`
-cho đúng máy chạy server.
+Toàn bộ code, hướng dẫn chạy và tài liệu nằm trong [`Chat room/`](<Chat room/>):
+
+- Hướng dẫn cài đặt và chạy: [`Chat room/README.md`](<Chat room/README.md>)
+- Thiết kế, đặc tả HTTP/WebSocket, giới hạn, phần do AI tạo và nhóm rà soát: [`Chat room/DESIGN.md`](<Chat room/DESIGN.md>)
+- Kịch bản kiểm thử và bug report: [`Chat room/TESTING.md`](<Chat room/TESTING.md>)
 
 ## Thông tin nhóm
 
@@ -21,9 +21,9 @@ cho đúng máy chạy server.
 
 ## Các block trước
 
-Code của các block trước (web nhà hàng Lửa Hồng) nằm ở các nhánh `Block-5` … `Block-10` của
-repository này, không có trong nhánh `Block-11`.
+Code của các block trước nằm ở các nhánh khác của repository này, không có trong nhánh `block-12`:
+web nhà hàng Lửa Hồng ở `Block-5` … `Block-10`, Photo Gallery ở `Block-11`.
 
 ## Bằng chứng
 
-Link thư mục Google Drive của nhóm ở [`evidence/ggdrive_link.txt`](evidence/ggdrive_link.txt).
+Link video bằng chứng trên Google Drive ở [`evidence/ggdrive_link.txt`](evidence/ggdrive_link.txt).

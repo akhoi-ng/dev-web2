@@ -1,6 +1,0 @@
-{
-  "name": "Sóng Chat",
-  "description": "Ứng dụng nhắn tin real-time qua WebSocket phong cách Messenger hiện đại, hỗ trợ gửi tệp tin, hình ảnh và trình soạn thảo văn bản trực tiếp WYSIWYG.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
