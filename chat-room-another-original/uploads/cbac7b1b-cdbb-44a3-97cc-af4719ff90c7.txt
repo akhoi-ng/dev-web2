@@ -1,0 +1,6 @@
+KẾ HOẠCH RA MẮT SÓNG CHAT — QUÝ 4
+===================================
+1. Hoàn thiện trình soạn thảo WYSIWYG trực tiếp cho tin nhắn và ghi chú ảnh.
+2. Đồng bộ tin nhắn real-time qua WebSocket trên nhiều thiết bị.
+3. Hỗ trợ đính kèm nhiều tệp tin và ảnh chất lượng cao (tối đa 15 MB/tệp).
+4. Kiểm thử tương thích giao diện sáng/tối và thiết bị di động.
