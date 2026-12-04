@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+# Dữ liệu chạy local: PostgreSQL nhúng + file ảnh upload
+server/data/
+# Kết quả Playwright
+web/test-results/
+web/playwright-report/
+# Slide bài giảng (bản lưu từ trình duyệt), không phải mã nguồn
+Realtime Web Application.html
+Realtime Web Application_files/

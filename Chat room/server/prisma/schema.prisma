@@ -1,0 +1,70 @@
+// Realtime Chat Room - schema PostgreSQL.
+// DATABASE_URL có `?schema=chat` để các bảng nằm trong schema riêng.
+//
+// Nguyên tắc:
+//   - messages.id do server cấp (sequence) là thứ tự chuẩn và là cursor `?after=`.
+//   - messages.client_message_id UNIQUE: gửi lại cùng id không tạo bản ghi mới (idempotency).
+//   - Nội dung lưu HTML ĐÃ sanitize theo allowlist, kèm format + version.
+//   - Bytes ảnh nằm trong storage tại storage_key; DB chỉ giữ metadata. URL dựng lúc trả response.
+//   - messages.image_id UNIQUE: một ảnh chỉ gắn cho một tin. ON DELETE RESTRICT: job dọn dẹp
+//     không thể xóa ảnh đã gắn.
+//   - CHECK (content_body <> '' OR image_id IS NOT NULL) nằm trong migration SQL (Prisma không
+//     khai báo được CHECK constraint).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ImageStatus {
+  unattached
+  attached
+
+  @@map("image_status")
+}
+
+model Room {
+  id        String    @id
+  name      String
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  messages  Message[]
+
+  @@map("rooms")
+}
+
+model Image {
+  id         String      @id @db.Uuid
+  storageKey String      @unique @map("storage_key")
+  mimeType   String      @map("mime_type")
+  width      Int
+  height     Int
+  byteSize   Int         @map("byte_size")
+  status     ImageStatus @default(unattached)
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  attachedAt DateTime?   @map("attached_at") @db.Timestamptz(3)
+  message    Message?
+
+  @@index([status, createdAt])
+  @@map("images")
+}
+
+model Message {
+  id              Int      @id @default(autoincrement())
+  roomId          String   @map("room_id")
+  room            Room     @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  clientMessageId String   @unique @map("client_message_id") @db.Uuid
+  displayName     String   @map("display_name") @db.VarChar(32)
+  contentFormat   String   @map("content_format")
+  contentVersion  Int      @map("content_version")
+  contentBody     String   @map("content_body")
+  imageId         String?  @unique @map("image_id") @db.Uuid
+  image           Image?   @relation(fields: [imageId], references: [id], onDelete: Restrict)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([roomId, id])
+  @@map("messages")
+}
